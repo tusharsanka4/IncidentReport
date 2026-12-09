@@ -84,3 +84,17 @@ test("audit retrieval paginates beyond the first 500 events", async () => {
     mocked.mock.restore();
   }
 });
+
+
+test("historical malformed JSON fallback shows a safe error instead of zero causal confidence", async () => {
+  const { analysisPresentation } = await import("../../services/web/public/view.mjs");
+  const analysis={analysis_status:'MANUAL_INVESTIGATION',probable_change_id:null,confidence_score:0,reasoning_summary:'No evidence',evidence:[{type:'INSUFFICIENT_EVIDENCE',description:'Analysis failed: 400 {"code":"json_validate_failed","failed_generation":"0. nine private-test"}'}]};
+  const view=analysisPresentation(analysis);
+  assert.equal(view.confidence,'Confidence not established');
+  assert.equal(view.manual,true);
+  assert.match(view.summary,/could not be completed/);
+  assert.match(view.evidence[0].description,/invalid JSON/);
+  assert.doesNotMatch(JSON.stringify(view),/private-test|failed_generation|0\. nine/);
+  assert.match(analysis.evidence[0].description,/failed_generation/, 'stored evidence is not mutated');
+  assert.equal(analysisPresentation({...analysis,analysis_status:'AWAITING_APPROVAL',probable_change_id:'CHG-201',confidence_score:0.85}).confidence,'85% confidence');
+});

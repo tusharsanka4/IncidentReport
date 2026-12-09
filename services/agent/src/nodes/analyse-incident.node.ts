@@ -8,9 +8,9 @@ import {
 } from "../model.js";
 import { AnalysisOutputSchema } from "../analysis-output.js";
 import { assessAttribution } from "../attribution-policy.js";
+import { modelErrorMessage } from "../helpers/model-error.js";
 
 import {
-  getErrorMessage,
   isRecord
 } from "../helpers/tool-data.js";
 
@@ -81,6 +81,8 @@ Rules:
 10. Use CONFIGURATION_REVERT for configuration changes.
 11. Use RESTART only when the evidence specifically supports it.
 12. confidence_score must reflect the strength and consistency of the supplied evidence.
+13. Return valid JSON matching the supplied schema. Every numeric value must be a JSON number written with digits: for example, "confidence_score": 0.85. Never spell out any part of a number, use percentages, or include arithmetic expressions.
+${state.retryCount > 0 ? 'The previous attempt was rejected. Generate a new response from the supplied evidence. Check JSON syntax, numeric values, the schema, candidate IDs, and approval requirements before returning it. Do not repeat an invalid response.' : ''}
           `.trim()
         },
         {
@@ -163,7 +165,7 @@ Rules:
 
       error:
         `Analysis failed: ${
-          getErrorMessage(error)
+          modelErrorMessage(error)
         }`
     };
   }

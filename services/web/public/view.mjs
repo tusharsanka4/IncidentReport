@@ -109,15 +109,35 @@ function renderAgent(state) {
   }, null, 2) : "Waiting for recorded MCP tool results. Candidate retrieval in this UI is separate from the agent's MCP calls.";
 }
 
+// Also handles historical fallback records without modifying stored evidence.
+export function analysisPresentation(analysis) {
+  if (!analysis) return { confidence: "Waiting", summary: "", evidence: [], manual: false };
+  const manual = analysis.analysis_status === "MANUAL_INVESTIGATION";
+  const failed = manual && analysis.evidence.some(item => item.type === "ANALYSIS_FAILURE" || /^Analysis failed:/i.test(item.description));
+  const safeFailure = description => /json_validate_failed|failed to generate json|invalid structured output/i.test(description)
+    ? "The model returned invalid JSON or structured output. No recommendation was accepted. Create a fresh incident to retry."
+    : /rate.limit|quota|\b429\b/i.test(description)
+      ? "The model provider rate limit was reached. Wait for quota recovery, then create a fresh incident to retry."
+      : "Automated analysis failed validation or the model provider was unavailable. No recommendation was accepted. Create a fresh incident to retry.";
+  return {
+    confidence: manual && !analysis.probable_change_id ? "Confidence not established" : `${Math.round(analysis.confidence_score * 100)}% confidence`,
+    summary: failed ? "Automated analysis could not be completed. Manual investigation is required; no remediation is available for approval." : analysis.reasoning_summary,
+    evidence: analysis.evidence.map(item => failed && (item.type === "ANALYSIS_FAILURE" || /^Analysis failed:/i.test(item.description)) ? { ...item, description: safeFailure(item.description) } : item),
+    manual
+  };
+}
+
 function renderAnalysis(state) {
   const analysis = state.analysis;
-  element("confidence").textContent = analysis ? `${Math.round(analysis.confidence_score * 100)}% confidence` : "Waiting";
+  const presentation = analysisPresentation(analysis);
+  element("decision-form").hidden = presentation.manual;
+  element("confidence").textContent = presentation.confidence;
   element("confidence").className = `badge ${analysis ? analysis.confidence_score < 0.65 ? "warn" : "" : "neutral"}`;
   element("analysis").innerHTML = analysis ? `
-    <p class="analysis-summary">${escapeHtml(analysis.reasoning_summary)}</p>
+    <p class="analysis-summary">${escapeHtml(presentation.summary)}</p>
     <div class="action-box"><strong>${escapeHtml(label(analysis.recommended_action.type))} · ${escapeHtml(analysis.recommended_action.resource)}</strong>
-      ${analysis.recommended_action.from_version ? `${escapeHtml(analysis.recommended_action.from_version)} → ${escapeHtml(analysis.recommended_action.to_version)}` : "Manual review or approved action required"}<br>Attributed change: ${escapeHtml(analysis.probable_change_id ?? "Not established")}</div>
-    <ul class="evidence-list">${analysis.evidence.map(item => `<li><span>${escapeHtml(item.description)}</span></li>`).join("")}</ul>`
+      ${analysis.recommended_action.from_version ? `${escapeHtml(analysis.recommended_action.from_version)} → ${escapeHtml(analysis.recommended_action.to_version)}` : presentation.manual ? "No remediation recommendation is available." : "Human approval is required."}<br>Attributed change: ${escapeHtml(analysis.probable_change_id ?? "Not established")}</div>
+    <ul class="evidence-list">${presentation.evidence.map(item => `<li><span>${escapeHtml(item.description)}</span></li>`).join("")}</ul>`
     : '<p class="muted small">The agent’s recorded recommendation will appear here. Nothing can be approved before it is ready.</p>';
 }
 

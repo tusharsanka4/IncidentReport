@@ -1,3 +1,4 @@
+import { modelErrorMessage } from "../../services/agent/src/helpers/model-error.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -82,4 +83,34 @@ test("labelled attribution cases abstain on ambiguity independently of model con
   assert.equal(safeAbstentions, 5);
   context.diagnostic(JSON.stringify({ cases: cases.length, correctAttributions: correct, appropriateManualInvestigations: safeAbstentions,
     expectedOutcomeRate: (correct + safeAbstentions) / cases.length, evaluation: "synthetic policy/graph regression, not live-model accuracy" }));
+});
+
+test("provider failures are actionable without copying failed generation or credentials", () => {
+  const raw = '400 {"code":"json_validate_failed","failed_generation":"confidence_score: 0. nine","key":"private-test"}';
+  assert.match(modelErrorMessage(new Error(raw)), /invalid structured output/);
+  assert.match(modelErrorMessage({ status:429, message:'private-test' }), /rate limit/);
+  for (const error of [new Error(raw), {status:429,message:'private-test'}, new Error('private-test')]) {
+    assert.doesNotMatch(modelErrorMessage(error), /private-test|failed_generation|0\. nine/);
+  }
+});
+
+test("a rejected JSON response gets corrective retry instructions, while validation stays strict", async () => {
+  const prompts: string[] = [];
+  const incident = { incident_id:'INC-RETRY',service:'order-service',environment:'production',detected_at:'2026-08-04T08:15:00Z' };
+  const candidates = [{change:{id:'CHG-201',resource_id:'order-service',environment:'production',deployed_at:'2026-08-04T08:05:00Z'},raw_score:85,dependency_distance:0}];
+  const graph = createIncidentAnalysisGraph({
+    invokeTool: async name => name==='get_incident'?incident:name==='get_ranked_candidate_changes'?{candidates}:{analysis_id:'1'},
+    model: {async invoke(input) {
+      prompts.push(JSON.stringify(input));
+      if(prompts.length===1) throw new Error('400 json_validate_failed failed_generation private-test');
+      return { probable_change_id:'CHG-201',confidence_score:0.85,reasoning_summary:'Deployment directly preceded the incident.',evidence:[{type:'DIRECT_RESOURCE_MATCH',description:'Same service'}],recommended_action:{type:'ROLLBACK',resource:'order-service',from_version:'v2',to_version:'v1',execution:'HUMAN_APPROVAL_REQUIRED',requires_approval:true},analysis_status:'AWAITING_APPROVAL' };
+    }}
+  });
+  const result=await graph.invoke({incidentId:incident.incident_id});
+  assert.equal(result.status,'AWAITING_APPROVAL');
+  assert.equal(prompts.length,2);
+  assert.doesNotMatch(prompts[0]!,/previous attempt was rejected/);
+  assert.match(prompts[1]!,/previous attempt was rejected/);
+  assert.match(prompts[1]!,/JSON number written with digits/);
+  assert.doesNotMatch(prompts[1]!,/private-test|failed_generation/);
 });

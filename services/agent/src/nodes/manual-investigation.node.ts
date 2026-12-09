@@ -40,6 +40,8 @@ export async function manualInvestigationNode(
     };
   }
 
+  const analysisFailed = state.error?.startsWith("Analysis failed:") ?? false;
+
   return {
     analysis: {
       probable_change_id: null,
@@ -47,11 +49,13 @@ export async function manualInvestigationNode(
       confidence_score: 0,
 
       reasoning_summary:
-        "No sufficiently supported change could be attributed to this incident. Manual investigation is required.",
+        analysisFailed
+          ? "Automated analysis could not be completed. No remediation recommendation is available; manual investigation is required."
+          : "No sufficiently supported change could be attributed to this incident. Manual investigation is required.",
 
       evidence: [
         {
-          type: "INSUFFICIENT_EVIDENCE",
+          type: analysisFailed ? "ANALYSIS_FAILURE" : "INSUFFICIENT_EVIDENCE",
 
           description:
             state.error ??

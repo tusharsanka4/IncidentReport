@@ -78,7 +78,7 @@ test("Database migrations support fresh installs and safe upgrades", async conte
       const results = await Promise.all([
         runMigrations(database.client), runMigrations(other)
       ]);
-      assert.deepEqual(results.map(result => result.length).sort(), [0, 3]);
+      assert.deepEqual(results.map(result => result.length).sort(), [0, 4]);
     } finally {
       await other.end();
       await database.close();
@@ -87,10 +87,10 @@ test("Database migrations support fresh installs and safe upgrades", async conte
   await context.test("fresh installs run once and record checksums", async () => {
     const database = await createDatabase();
     try {
-      assert.equal((await runMigrations(database.client)).length, 3);
+      assert.equal((await runMigrations(database.client)).length, 4);
       assert.deepEqual(await runMigrations(database.client), []);
       const ledger = await database.client.query("SELECT * FROM schema_migrations");
-      assert.equal(ledger.rows.length, 3);
+      assert.equal(ledger.rows.length, 4);
       assert.ok(ledger.rows.every(row => String(row.checksum).length === 64));
     } finally {
       await database.close();
@@ -150,6 +150,35 @@ test("Database migrations support fresh installs and safe upgrades", async conte
     }
   });
 
+  await context.test("snapshots preserve evidence and enforce investigation identity and JSON shapes", async () => {
+    const database = await createDatabase();
+    try {
+      await runMigrations(database.client);
+      await database.client.query(`
+        INSERT INTO incidents (id, service, environment, symptom, detected_at)
+        VALUES ('INC-SNAPSHOT', 'order-service', 'production', 'Failure', NOW())
+      `);
+      const insert = `INSERT INTO investigation_snapshots
+        (incident_id, workflow_id, graph_snapshot, incident_snapshot,
+         changes_snapshot, ranking_version, lookback_hours, ranking_result)
+        VALUES ($1, $2, $3::jsonb, $4::jsonb, $5::jsonb, $6, $7, $8::jsonb)
+        RETURNING id, graph_snapshot, ranking_result`;
+      const graph = { resources: [{ id: "order-service" }], relationships: [] };
+      const values = ["INC-SNAPSHOT", "workflow-snapshot", JSON.stringify(graph),
+        '{"service":"order-service"}', "[]", "ranking-v1", 6, "[]"];
+      const saved = await database.client.query(insert, values);
+      assert.deepEqual(saved.rows[0]!.graph_snapshot, graph);
+      assert.deepEqual(saved.rows[0]!.ranking_result, []);
+      await assert.rejects(database.client.query(insert, values), /unique/i);
+      await assert.rejects(database.client.query(insert,
+        ["INC-MISSING", "workflow-missing", ...values.slice(2)]), /foreign key/i);
+      await assert.rejects(database.client.query(insert,
+        [values[0], "workflow-invalid", "{}", ...values.slice(3)]), /check constraint/i);
+    } finally {
+      await database.close();
+    }
+  });
+
   await context.test("partial legacy schemas are rejected without modifying them", async () => {
     const database = await createDatabase();
     try {
@@ -176,7 +205,7 @@ test("Database migrations support fresh installs and safe upgrades", async conte
       await assert.rejects(runMigrations(failingClient), /Injected migration failure/);
       const result = await database.client.query("SELECT to_regclass('public.incidents') AS incidents");
       assert.equal(result.rows[0]!.incidents, null);
-      assert.equal((await runMigrations(database.client)).length, 3);
+      assert.equal((await runMigrations(database.client)).length, 4);
     } finally {
       await database.close();
     }
